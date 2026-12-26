@@ -50,6 +50,9 @@ guarantee against formula execution if a spreadsheet is saved and reopened.
 6. Each expense may be reimbursed at most once.
 7. Successful changes create append-only audit entries.
 
+Expense dates are restricted to January 1, year 1 through December 31,
+year 9999 in both the application and the database.
+
 ## Development
 
 Use Python 3.12 and [uv](https://docs.astral.sh/uv/).

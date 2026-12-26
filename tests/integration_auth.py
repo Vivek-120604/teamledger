@@ -168,6 +168,30 @@ def test_real_expense_submission_search_edit_and_cross_team_denial() -> None:
             assert rows[0]["expense_id"] == expense_id
             assert rows[0]["description"] == "Updated supplies"
             assert rows[0]["amount_minor"] == "101"
+            # A signed-in caller can use the RPC directly without Python form
+            # validation. The database must reject dates outside the app range.
+            for unsupported_date in ("infinity", "10000-01-01"):
+                payload = {
+                    "p_team_id": team, "p_amount_minor": 101,
+                    "p_description": "Unsupported date", "p_expense_date": unsupported_date,
+                    "p_splits": [{"user_id": user_id, "amount_minor": 101}],
+                }
+                rejected = api.post("/rest/v1/rpc/submit_expense", headers=headers, json=payload)
+                assert rejected.status_code == 400 and rejected.json()["code"] == "23514"
+                rejected = api.post("/rest/v1/rpc/edit_pending_expense", headers=headers,
+                                    json={**payload, "p_expense_id": expense_id})
+                assert rejected.status_code == 400 and rejected.json()["code"] == "23514"
+            assert "Updated supplies" in browser.get(detail_url).text
+            assert browser.get(root).status_code == 200
+            for supported_date in ("0001-01-01", "9999-12-31"):
+                form["expense_date"] = supported_date
+                assert browser.post(f"{detail_url}/edit", data=form).status_code == 303
+                detail = browser.get(detail_url)
+                assert detail.status_code == 200 and supported_date in detail.text
+                exported = browser.get(f"{root}/export.csv", params={"q": "Updated supplies"})
+                assert exported.status_code == 200
+                rows = list(csv.DictReader(StringIO(exported.text)))
+                assert len(rows) == 1 and rows[0]["expense_date"] == supported_date
             # No direct table write permissions were opened.
             direct = api.patch("/rest/v1/expenses", params={"id": f"eq.{expense_id}"},
                                headers=headers, json={"description": "bypass"})
