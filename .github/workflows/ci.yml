@@ -39,10 +39,16 @@ jobs:
         uses: supabase/setup-cli@v1
         with:
           version: 3.8.0
-      - name: Start isolated database
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: uv sync --locked --python 3.12
+      - name: Start isolated Supabase stack
         # Do not print the local stack's generated credentials into CI logs.
         run: |
-          supabase db start > "$RUNNER_TEMP/supabase-start.log" 2>&1
+          supabase start > "$RUNNER_TEMP/supabase-start.log" 2>&1
           supabase db reset --local > "$RUNNER_TEMP/supabase-reset.log" 2>&1
       - name: Verify RLS, constraints and audit history
         env:
@@ -52,3 +58,5 @@ jobs:
           for check in supabase/checks/*.sql; do
             psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 54322 -U postgres -d postgres -f "$check"
           done
+      - name: Verify password authentication against local Supabase
+        run: uv run --locked pytest tests/integration_auth.py
