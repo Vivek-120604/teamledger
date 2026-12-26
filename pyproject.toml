@@ -15,6 +15,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "mypy>=1.15,<2",
+    "playwright>=1.50,<2",
     "pytest>=8.3,<10",
     "ruff>=0.9,<1",
 ]

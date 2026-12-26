@@ -74,6 +74,9 @@ of one hour, CSRF-protected forms and server-side identity retrieval from
 Supabase. No refresh token is stored by Teamledger; sign in again when the
 access token expires. Sign-out removes both cookies and requests local-session
 revocation; Supabase access tokens may remain valid until their JWT expiry.
+Teams, memberships and initial budgets are provisioned by a trusted database
+administrator. Team creation, membership invitations and role management are
+not exposed as application actions.
 
 ### Local database
 
@@ -108,6 +111,8 @@ integration check explicitly:
 ```sh
 uv run --locked pytest tests/integration_auth.py
 uv run --locked pytest tests/integration_concurrency.py
+uv run --locked playwright install chromium
+uv run --locked pytest tests/integration_browser.py
 ```
 
 The integration checks create synthetic logins using only the disposable
@@ -122,6 +127,13 @@ Concurrency tests hold one transaction open, observe a second transaction
 waiting on its PostgreSQL lock, then commit the first and verify the final
 balance, states, reimbursements and audit entries. They use a disposable
 local database with synthetic fixtures; reset it between integration runs.
-A browser flow will be added with the remaining features.
+The Chromium test starts the real FastAPI app on an ephemeral loopback port,
+provisions synthetic member and owner accounts in the disposable database,
+and drives sign-in, submission, editing, search, approval, reimbursement,
+budget adjustment, audit history, CSV download and sign-out through the UI.
+It also checks cross-team access denial. CI installs Chromium and its Linux
+system dependencies with `playwright install --with-deps chromium`.
+The browser test uses HTTP-only loopback configuration; HTTPS deployments
+must keep the default Secure cookies enabled.
 Store local credentials in ignored environment files;
 never expose service-role credentials to browsers or commit secrets.

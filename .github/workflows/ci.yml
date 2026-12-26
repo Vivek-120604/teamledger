@@ -62,3 +62,7 @@ jobs:
         run: uv run --locked pytest tests/integration_auth.py
       - name: Verify overlapping PostgreSQL transactions
         run: uv run --locked pytest tests/integration_concurrency.py
+      - name: Install Chromium for browser tests
+        run: uv run --locked playwright install --with-deps chromium
+      - name: Verify expense lifecycle in Chromium
+        run: uv run --locked pytest tests/integration_browser.py
