@@ -12,12 +12,17 @@ from teamledger.auth import AuthRejected, AuthSettings, valid_token
 
 Role = Literal["owner", "approver", "member", "viewer"]
 ExpenseStatus = Literal["pending", "approved", "rejected", "reimbursed"]
+AuditEntity = Literal[
+    "teams", "team_memberships", "team_budgets", "expenses", "expense_splits", "reimbursements"
+]
 WRITERS = {"owner", "approver", "member"}
 APPROVERS = {"owner", "approver"}
 Decision = Literal["approve", "reject"]
 MAX_AMOUNT = 2**63 - 1
 MAX_SPLITS = 100
 PAGE_SIZE = 50
+EXPORT_LIMIT = 1000
+EXPENSE_COLUMNS = "id,team_id,submitted_by,amount_minor,description,expense_date,status"
 T = TypeVar("T")
 
 
@@ -54,6 +59,17 @@ class Expense(BaseModel):
 class Budget(BaseModel):
     team_id: UUID
     available_minor: int = Field(ge=0, le=MAX_AMOUNT)
+
+
+class AuditEntry(BaseModel):
+    id: UUID
+    team_id: UUID
+    actor_id: UUID | None
+    entity_type: AuditEntity
+    entity_id: UUID
+    entity_key: dict[str, UUID] | None
+    action: Literal["INSERT", "UPDATE", "DELETE"]
+    occurred_at: datetime
 
 
 class Split(BaseModel):
@@ -175,6 +191,7 @@ class ExpenseStore:
     def _request(
         self, method: str, path: str, token: str, result: TypeAdapter[T],
         *, params: dict[str, str] | None = None, data: dict[str, object] | None = None,
+        complete_collection: bool = False,
     ) -> T:
         if not valid_token(token):
             raise AuthRejected
@@ -183,12 +200,13 @@ class ExpenseStore:
                 base_url=self.settings.url.rstrip("/") + "/rest/v1/",
                 transport=self.transport, timeout=10, follow_redirects=False, trust_env=False,
             ) as client:
-                response = client.request(
-                    method, path, params=params, json=data, headers={
-                        "apikey": self.settings.publishable_key.get_secret_value(),
-                        "Authorization": f"Bearer {token}",
-                    },
-                )
+                headers = {
+                    "apikey": self.settings.publishable_key.get_secret_value(),
+                    "Authorization": f"Bearer {token}",
+                }
+                if complete_collection:
+                    headers["Prefer"] = "count=exact"
+                response = client.request(method, path, params=params, json=data, headers=headers)
         except httpx.HTTPError:
             raise ExpenseError(503, "Expense data is temporarily unavailable.") from None
         if response.status_code == 401:
@@ -208,9 +226,21 @@ class ExpenseStore:
         if not response.is_success:
             raise ExpenseError(503, "Expense data is temporarily unavailable.")
         try:
-            return result.validate_json(response.content)
+            value = result.validate_json(response.content)
         except ValidationError:
             raise ExpenseError(503, "Expense data is temporarily unavailable.") from None
+        if complete_collection:
+            match = re.fullmatch(r"(?:\*|0-([0-9]+))/([0-9]+)",
+                                 response.headers.get("Content-Range", ""))
+            if not isinstance(value, list) or match is None:
+                raise ExpenseError(503, "Could not verify that the export is complete.")
+            returned = int(match[1]) + 1 if match[1] is not None else 0
+            total = int(match[2])
+            if returned != len(value) or returned > total:
+                raise ExpenseError(503, "Could not verify that the export is complete.")
+            if total > EXPORT_LIMIT or total > len(value):
+                raise ExpenseError(422, "Too many matching expenses to export. Narrow your search.")
+        return value
 
     def memberships(self, token: str, actor: UUID, team: UUID | None = None) -> list[Membership]:
         params = {
@@ -245,7 +275,7 @@ class ExpenseStore:
 
     def list_expenses(self, token: str, team: UUID, query: str, page: int) -> list[Expense]:
         params = {
-            "select": "id,team_id,submitted_by,amount_minor,description,expense_date,status",
+            "select": EXPENSE_COLUMNS,
             "team_id": f"eq.{team}", "order": "expense_date.desc,id.desc",
             "limit": str(PAGE_SIZE + 1), "offset": str((page - 1) * PAGE_SIZE),
         }
@@ -254,6 +284,33 @@ class ExpenseStore:
         rows = self._request("GET", "expenses", token, TypeAdapter(list[Expense]), params=params)
         if any(row.team_id != team for row in rows):
             raise ExpenseError(503, "Invalid expense response.")
+        return rows
+
+    def export_expenses(self, token: str, team: UUID, query: str) -> list[Expense]:
+        # Read the rows and exact count in one request, avoiding inconsistent
+        # snapshots across multiple export pages and silently truncated files.
+        params = {
+            "select": EXPENSE_COLUMNS, "team_id": f"eq.{team}",
+            "order": "expense_date.desc,id.desc", "limit": str(EXPORT_LIMIT),
+        }
+        if query:
+            params["description"] = literal_search(query)
+        rows = self._request(
+            "GET", "expenses", token, TypeAdapter(list[Expense]), params=params,
+            complete_collection=True,
+        )
+        if any(row.team_id != team for row in rows):
+            raise ExpenseError(503, "Invalid expense response.")
+        return rows
+
+    def audit_entries(self, token: str, team: UUID, page: int) -> list[AuditEntry]:
+        rows = self._request("GET", "audit_entries", token, TypeAdapter(list[AuditEntry]), params={
+            "select": "id,team_id,actor_id,entity_type,entity_id,entity_key,action,occurred_at",
+            "team_id": f"eq.{team}", "order": "occurred_at.desc,id.desc",
+            "limit": str(PAGE_SIZE + 1), "offset": str((page - 1) * PAGE_SIZE),
+        })
+        if any(row.team_id != team for row in rows):
+            raise ExpenseError(503, "Invalid audit response.")
         return rows
 
     def expense(self, token: str, team: UUID, expense_id: UUID) -> ExpenseDetail:

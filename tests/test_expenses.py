@@ -1,7 +1,9 @@
 """Expense calculation, permissions and server-rendered route tests."""
 
+import csv
 import json
 from collections.abc import Callable
+from io import StringIO
 from uuid import UUID
 
 import httpx
@@ -12,6 +14,7 @@ from pydantic import SecretStr
 from teamledger.auth import AuthSettings
 from teamledger.expenses import ExpenseError, literal_search, make_splits, parse_delta, parse_minor
 from teamledger.main import create_app
+from teamledger.reports import spreadsheet_text
 
 TEAM = UUID("10000000-0000-4000-8000-000000000001")
 OTHER_TEAM = UUID("10000000-0000-4000-8000-000000000002")
@@ -378,3 +381,190 @@ def test_insufficient_budget_is_a_safe_error() -> None:
         assert response.status_code == 422
         assert "team budget cannot cover" in response.text
         assert "private database error" not in response.text
+
+
+AUDIT = f"/teams/{TEAM}/audit"
+EXPORT = f"{ROOT}/export.csv"
+
+
+class ReportData(MockData):
+    def __init__(self, *, role: str = "viewer") -> None:
+        super().__init__(role=role)
+        self.audit_rows: list[dict[str, object]] = [{
+            "id": str(UUID(int=i+1)), "team_id": str(TEAM), "actor_id": str(ACTOR),
+            "entity_type": "expense_splits", "entity_id": str(ACTOR), "action": "INSERT",
+            "occurred_at": "2026-01-15T12:30:00+00:00",
+            "entity_key": {"expense_id": str(EXPENSE), "user_id": str(ACTOR), "team_id": str(TEAM)},
+        } for i in range(51)]
+        self.expense_rows: list[dict[str, object]] = [{
+            "id": str(UUID(int=i+1)), "team_id": str(TEAM), "submitted_by": str(ACTOR),
+            "amount_minor": 101, "description": 'Supplies, "paper"\nPens',
+            "expense_date": "2026-01-15", "status": "pending",
+        } for i in range(51)]
+        self.content_range: str | None = "0-50/51"
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/rest/v1/audit_entries" or (
+            path == "/rest/v1/expenses" and request.headers.get("Prefer") == "count=exact"
+        ):
+            self.calls.append(request)
+            assert request.method == "GET"
+            assert request.headers["apikey"] == "sb_publishable_test"
+            assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+            assert request.url.params["team_id"] == f"eq.{TEAM}"
+            if path.endswith("audit_entries"):
+                return httpx.Response(200, json=self.audit_rows)
+            headers = {"Content-Range": self.content_range} if self.content_range else {}
+            return httpx.Response(200, json=self.expense_rows, headers=headers)
+        return super().__call__(request)
+
+
+@pytest.mark.parametrize("role", ["owner", "approver", "member", "viewer"])
+def test_team_reports_are_readable_by_every_role(role: str) -> None:
+    data = ReportData(role=role)
+    with client_for(data) as client:
+        screen = client.get(ROOT, params={"q": "a+b", "page": "2"})
+        assert f'href="{AUDIT}"' in screen.text
+        assert f'href="{EXPORT}?q=a%2Bb"' in screen.text
+        audit = client.get(AUDIT)
+        assert audit.status_code == 200
+        assert f"expense_id: {EXPENSE}" in audit.text and f"user_id: {ACTOR}" in audit.text
+        assert audit.text.count("<time ") == 50
+        assert 'href="?page=2"' in audit.text
+        assert data.calls[-1].url.params["order"] == "occurred_at.desc,id.desc"
+        assert data.calls[-1].url.params["limit"] == "51"
+        assert client.get(AUDIT, params={"page": "2"}).status_code == 200
+        assert data.calls[-1].url.params["offset"] == "50"
+        response = client.get(EXPORT, params={"q": "a+b", "page": "2"})
+        assert response.status_code == 200
+        assert response.headers["content-disposition"] == (
+            f'attachment; filename="expenses-{TEAM}.csv"'
+        )
+        assert response.headers["content-type"].startswith("text/csv")
+        assert response.headers["cache-control"] == "no-store"
+        rows = list(csv.DictReader(StringIO(response.text)))
+        assert len(rows) == 51
+        assert rows[0] == {
+            "expense_id": str(UUID(int=1)), "expense_date": "2026-01-15",
+            "description": 'Supplies, "paper"\nPens', "status": "pending",
+            "amount_minor": "101", "currency": "USD", "submitted_by": str(ACTOR),
+        }
+        request = data.calls[-1]
+        assert request.url.params["description"] == literal_search("a+b")
+        assert request.url.params["limit"] == "1000"
+        assert request.url.params["order"] == "expense_date.desc,id.desc"
+        assert "offset" not in request.url.params
+        assert not data.mutations()
+
+
+@pytest.mark.parametrize("resource", ["audit", "expenses/export.csv"])
+def test_reports_require_signed_in_team_membership(resource: str) -> None:
+    data = ReportData()
+    with client_for(data, signed_in=False) as client:
+        assert client.get(f"/teams/{TEAM}/{resource}").status_code == 303
+        assert not data.calls
+    with client_for(data) as client:
+        assert client.get(f"/teams/{OTHER_TEAM}/{resource}").status_code == 404
+        assert len(data.calls) == 1
+        assert data.calls[0].url.path.endswith("/team_memberships")
+
+
+def test_audit_legacy_keys_and_empty_page_are_honest() -> None:
+    data = ReportData()
+    data.audit_rows = [dict(data.audit_rows[0], entity_key=None, actor_id=None)]
+    with client_for(data) as client:
+        result = client.get(AUDIT)
+        assert "Full record key not recorded" in result.text
+        assert f"ID: {ACTOR}" in result.text
+        assert "Not recorded" in result.text
+        assert client.post(AUDIT, data={}).status_code == 405
+        data.audit_rows = []
+        assert "No audit entries on this page." in client.get(AUDIT).text
+        assert not data.mutations()
+
+
+def test_reports_reject_cross_team_rows_even_from_upstream() -> None:
+    data = ReportData()
+    data.expense_rows[0]["team_id"] = str(OTHER_TEAM)
+    data.audit_rows[0]["team_id"] = str(OTHER_TEAM)
+    with client_for(data) as client:
+        for path in (AUDIT, EXPORT):
+            response = client.get(path)
+            assert response.status_code == 503
+            assert "Invalid " in response.text
+            assert str(OTHER_TEAM) not in response.text
+            assert "content-disposition" not in response.headers
+
+
+@pytest.mark.parametrize("header,status", [
+    ("0-50/1001", 422), ("0-50/100", 422), ("0-50/50", 503), ("0-50/*", 503), (None, 503),
+    ("0-0/51", 503), ("*/51", 503),
+])
+def test_export_refuses_incomplete_or_unverifiable_results(header: str | None, status: int) -> None:
+    data = ReportData()
+    data.content_range = header
+    with client_for(data) as client:
+        response = client.get(EXPORT)
+        assert response.status_code == status
+        assert "content-disposition" not in response.headers
+        assert "Supplies" not in response.text
+
+
+def test_export_empty_results_contain_header_only() -> None:
+    data = ReportData()
+    data.expense_rows = []
+    data.content_range = "*/0"
+    with client_for(data) as client:
+        result = client.get(EXPORT)
+        assert result.status_code == 200
+        assert list(csv.reader(StringIO(result.text))) == [[
+            "expense_id", "expense_date", "description", "status", "amount_minor",
+            "currency", "submitted_by",
+        ]]
+
+
+def test_export_allows_exactly_one_thousand_rows() -> None:
+    data = ReportData()
+    data.expense_rows = [
+        dict(data.expense_rows[0], id=str(UUID(int=i + 1))) for i in range(1000)
+    ]
+    data.content_range = "0-999/1000"
+    with client_for(data) as client:
+        response = client.get(EXPORT)
+        assert response.status_code == 200
+        assert len(list(csv.DictReader(StringIO(response.text)))) == 1000
+
+
+@pytest.mark.parametrize("value", [
+    "=1+1", "+1", "-1", "@SUM(1)", "  =1+1", "\tPlain", "\rPlain",
+    "\nPlain", "\ufeff=1+1", "＝1+1", "＋1", "－1", "＠SUM(1)",
+])
+def test_formula_like_descriptions_are_exported_as_text(value: str) -> None:
+    assert spreadsheet_text(value) == "'" + value
+
+
+def test_csv_quotes_and_formula_protection_preserve_field_boundaries() -> None:
+    data = ReportData()
+    description = '=1+1,"nested"\nNext'
+    data.expense_rows = [dict(data.expense_rows[0], description=description)]
+    data.content_range = "0-0/1"
+    with client_for(data) as client:
+        result = client.get(EXPORT)
+        assert result.status_code == 200
+        rows = list(csv.reader(StringIO(result.text)))
+        assert len(rows) == 2 and len(rows[1]) == len(rows[0])
+        assert rows[1][2] == "'" + description
+        assert data.expense_rows[0]["description"] == description
+
+
+def test_report_query_limits_are_enforced() -> None:
+    data = ReportData()
+    with client_for(data) as client:
+        assert client.get(EXPORT, params={"q": "x" * 101}).status_code == 422
+        assert client.get(AUDIT, params={"page": 0}).status_code == 422
+        assert client.get(AUDIT, params={"page": 10001}).status_code == 422
+        assert not data.calls
+        last_page = client.get(AUDIT, params={"page": 10000})
+        assert last_page.status_code == 200
+        assert 'href="?page=10001"' not in last_page.text

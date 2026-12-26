@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Audit log — Teamledger{% endblock %}
+{% block content %}
+<p><a href="/teams">My teams</a> / {{ membership.teams.name }}</p>
+<h1>Audit log</h1>
+<p class="muted">Read-only history of database record changes, newest first.</p>
+{% if entries %}
+<div class="scroll">
+  <table>
+    <thead><tr><th>Occurred at</th><th>Action</th><th>Record type and key</th><th>Actor ID</th></tr></thead>
+    <tbody>
+    {% for event in entries %}
+    <tr>
+      <td><time datetime="{{ event.occurred_at.isoformat() }}">{{ event.occurred_at.isoformat(sep=" ", timespec="seconds") }}</time></td>
+      <td>{{ event.action | capitalize }}</td>
+      <td>{{ event.entity_type | replace("_", " ") | capitalize }}
+        {% if event.entity_key %}
+          {% for name, value in event.entity_key | dictsort %}
+          <div class="record-key">{{ name }}: {{ value }}</div>
+          {% endfor %}
+        {% else %}
+          <div class="record-key">ID: {{ event.entity_id }}</div>
+          <div class="muted">Full record key not recorded</div>
+        {% endif %}
+      </td>
+      <td class="record-key">{{ event.actor_id if event.actor_id else "Not recorded" }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p>No audit entries on this page.</p>
+{% endif %}
+<div class="pagination">
+  {% if page_number > 1 %}<a href="?page={{ page_number - 1 }}">Previous</a>{% endif %}
+  <span>Page {{ page_number }}</span>
+  {% if has_next and page_number < 10000 %}<a href="?page={{ page_number + 1 }}">Next</a>{% endif %}
+</div>
+{% endblock %}

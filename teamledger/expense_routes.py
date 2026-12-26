@@ -29,6 +29,7 @@ from teamledger.expenses import (
     expense_input,
     parse_delta,
 )
+from teamledger.reports import expenses_csv
 from teamledger.session import SessionCookies, read_form
 
 
@@ -125,6 +126,27 @@ def expense_router(
             "membership": ctx.membership, "expenses": rows[:PAGE_SIZE], "query": query,
             "page_number": page_number, "has_next": len(rows) > PAGE_SIZE,
             "can_write": ctx.membership.role in WRITERS,
+        })
+
+    @router.get("/teams/{team_id}/expenses/export.csv")
+    def export(request: Request, team_id: UUID,
+               q: Annotated[str, Query(max_length=100)] = "") -> Response:
+        ctx = team_context(request, team_id)
+        rows = ctx.store.export_expenses(ctx.token, team_id, q.strip())
+        return Response(
+            content=expenses_csv(rows, ctx.membership.teams.currency),
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="expenses-{team_id}.csv"'},
+        )
+
+    @router.get("/teams/{team_id}/audit")
+    def audit(request: Request, team_id: UUID,
+              page_number: Annotated[int, Query(alias="page", ge=1, le=10000)] = 1) -> Response:
+        ctx = team_context(request, team_id)
+        rows = ctx.store.audit_entries(ctx.token, team_id, page_number)
+        return page(request, "audit.html", {
+            "membership": ctx.membership, "entries": rows[:PAGE_SIZE],
+            "page_number": page_number, "has_next": len(rows) > PAGE_SIZE,
         })
 
     @router.get("/teams/{team_id}/expenses/new")

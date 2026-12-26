@@ -7,7 +7,17 @@
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-<nav><a href="/workspace">Teamledger</a><a href="/teams">My teams</a></nav>
+<nav>
+  <a href="/workspace">Teamledger</a>
+  {% if membership %}
+  <div class="nav-links">
+    <a href="/teams/{{ membership.team_id }}/expenses">Expenses</a>
+    <a href="/teams/{{ membership.team_id }}/budget">Team budget</a>
+    <a href="/teams/{{ membership.team_id }}/audit">Audit log</a>
+  </div>
+  {% endif %}
+  <a href="/teams">My teams</a>
+</nav>
 <main>{% block content %}{% endblock %}</main>
 </body>
 </html>
