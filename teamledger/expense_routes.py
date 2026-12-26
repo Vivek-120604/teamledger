@@ -12,8 +12,10 @@ from starlette.concurrency import run_in_threadpool
 
 from teamledger.auth import AuthRejected, AuthUser, SupabaseAuth
 from teamledger.expenses import (
+    APPROVERS,
     PAGE_SIZE,
     WRITERS,
+    Decision,
     Expense,
     ExpenseDetail,
     ExpenseError,
@@ -21,8 +23,11 @@ from teamledger.expenses import (
     Member,
     Membership,
     Split,
+    can_decide,
     can_edit,
+    can_reimburse,
     expense_input,
+    parse_delta,
 )
 from teamledger.session import SessionCookies, read_form
 
@@ -166,6 +171,8 @@ def expense_router(
         return page(request, "expense_detail.html", {
             "membership": ctx.membership, "expense": expense, "splits": expense.expense_splits,
             "can_edit": can_edit(ctx.membership, ctx.user.id, expense),
+            "can_decide": can_decide(ctx.membership, ctx.user.id, expense),
+            "can_reimburse": can_reimburse(ctx.membership, expense),
         })
 
     @router.get("/teams/{team_id}/expenses/{expense_id}/edit")
@@ -181,5 +188,61 @@ def expense_router(
     @router.post("/teams/{team_id}/expenses/{expense_id}/edit")
     async def edit_expense(request: Request, team_id: UUID, expense_id: UUID) -> Response:
         return await save(request, team_id, expense_id)
+
+
+    def require_approver(ctx: TeamContext) -> None:
+        if ctx.membership.role not in APPROVERS:
+            raise ExpenseError(403, "Only an owner or approver can perform this action.")
+
+    @router.post("/teams/{team_id}/expenses/{expense_id}/decision")
+    async def decide_expense(request: Request, team_id: UUID, expense_id: UUID) -> Response:
+        ctx = await run_in_threadpool(team_context, request, team_id)
+        require_approver(ctx)
+        form = await read_form(request, {"csrf", "action"})
+        cookies.validate_csrf(request, form["csrf"])
+        decision: Decision
+        if form["action"] == "approve":
+            decision = "approve"
+        elif form["action"] == "reject":
+            decision = "reject"
+        else:
+            raise ExpenseError(400, "Choose approve or reject.")
+        expense = await run_in_threadpool(ctx.store.expense, ctx.token, team_id, expense_id)
+        if expense.submitted_by == ctx.user.id:
+            raise ExpenseError(403, "You cannot decide your own expense.")
+        if expense.status != "pending":
+            raise ExpenseError(409, "Only pending expenses can be approved or rejected.")
+        await run_in_threadpool(ctx.store.decide, ctx.token, team_id, expense_id, decision)
+        return RedirectResponse(f"/teams/{team_id}/expenses/{expense_id}", status_code=303)
+
+    @router.post("/teams/{team_id}/expenses/{expense_id}/reimburse")
+    async def reimburse_expense(request: Request, team_id: UUID, expense_id: UUID) -> Response:
+        ctx = await run_in_threadpool(team_context, request, team_id)
+        require_approver(ctx)
+        form = await read_form(request, {"csrf"})
+        cookies.validate_csrf(request, form["csrf"])
+        expense = await run_in_threadpool(ctx.store.expense, ctx.token, team_id, expense_id)
+        if expense.status != "approved":
+            raise ExpenseError(409, "Only approved expenses can be reimbursed.")
+        await run_in_threadpool(ctx.store.reimburse, ctx.token, team_id, expense_id)
+        return RedirectResponse(f"/teams/{team_id}/expenses/{expense_id}", status_code=303)
+
+    @router.get("/teams/{team_id}/budget")
+    def budget(request: Request, team_id: UUID) -> Response:
+        ctx = team_context(request, team_id)
+        return page(request, "budget.html", {
+            "membership": ctx.membership, "budget": ctx.store.budget(ctx.token, team_id),
+        })
+
+    @router.post("/teams/{team_id}/budget")
+    async def adjust_budget(request: Request, team_id: UUID) -> Response:
+        ctx = await run_in_threadpool(team_context, request, team_id)
+        if ctx.membership.role != "owner":
+            raise ExpenseError(403, "Only the team owner can adjust the budget.")
+        form = await read_form(request, {"csrf", "delta_minor"})
+        cookies.validate_csrf(request, form["csrf"])
+        delta = parse_delta(form["delta_minor"])
+        await run_in_threadpool(ctx.store.adjust_budget, ctx.token, team_id, delta)
+        return RedirectResponse(f"/teams/{team_id}/budget", status_code=303)
 
     return router

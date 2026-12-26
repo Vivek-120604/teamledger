@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from teamledger.auth import AuthSettings
-from teamledger.expenses import ExpenseError, literal_search, make_splits, parse_minor
+from teamledger.expenses import ExpenseError, literal_search, make_splits, parse_delta, parse_minor
 from teamledger.main import create_app
 
 TEAM = UUID("10000000-0000-4000-8000-000000000001")
@@ -97,7 +97,16 @@ class MockData:
                 "expense_date": "2026-01-15", "status": self.status,
                 "expense_splits": [{"user_id": str(ACTOR), "amount_minor": 101}],
             }])
-        if request.url.path in {"/rest/v1/rpc/submit_expense", "/rest/v1/rpc/edit_pending_expense"}:
+        if request.url.path == "/rest/v1/team_budgets":
+            assert params["team_id"] == f"eq.{TEAM}"
+            return httpx.Response(200, json=[{"team_id": str(TEAM), "available_minor": 500}])
+        if request.url.path == "/rest/v1/rpc/adjust_team_budget":
+            assert request.method == "POST"
+            return httpx.Response(200, json=600)
+        if request.url.path in {
+            "/rest/v1/rpc/submit_expense", "/rest/v1/rpc/edit_pending_expense",
+            "/rest/v1/rpc/decide_expense", "/rest/v1/rpc/reimburse_expense",
+        }:
             assert request.method == "POST"
             return httpx.Response(200, json=str(EXPENSE))
         raise AssertionError("Unexpected Data API request")
@@ -228,3 +237,144 @@ def test_invalid_or_forged_submission_never_reaches_rpc(
         fields[bad_field] = bad_value
         assert client.post(f"{ROOT}/new", data=fields).status_code == expected
         assert not data.mutations()
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_owner_or_approver_decides_other_pending_expense(action: str) -> None:
+    data = MockData(role="approver", submitter=OTHER)
+    with client_for(data) as client:
+        page = client.get(f"{ROOT}/{EXPENSE}")
+        assert "Approve expense" in page.text and "Reject expense" in page.text
+        response = client.post(f"{ROOT}/{EXPENSE}/decision", data={
+            "csrf": client.cookies["__Host-teamledger-csrf"], "action": action,
+        })
+        assert response.status_code == 303
+    assert data.mutations()[0].url.path.endswith("decide_expense")
+    assert json.loads(data.mutations()[0].content) == {
+        "p_team_id": str(TEAM), "p_expense_id": str(EXPENSE), "p_decision": action,
+    }
+
+
+@pytest.mark.parametrize("role,status,submitter,expected", [
+    ("viewer", "pending", OTHER, 403),
+    ("member", "pending", OTHER, 403),
+    ("owner", "pending", ACTOR, 403),
+    ("approver", "approved", OTHER, 409),
+    ("owner", "rejected", OTHER, 409),
+    ("owner", "reimbursed", OTHER, 409),
+])
+def test_forbidden_decisions_are_denied_before_rpc(
+    role: str, status: str, submitter: UUID, expected: int,
+) -> None:
+    data = MockData(role=role, status=status, submitter=submitter)
+    with client_for(data) as client:
+        page = client.get(f"{ROOT}/{EXPENSE}")
+        assert "Approve expense" not in page.text
+        response = client.post(f"{ROOT}/{EXPENSE}/decision", data={
+            "csrf": client.cookies["__Host-teamledger-csrf"], "action": "approve",
+        })
+        assert response.status_code == expected
+        assert not data.mutations()
+
+
+def test_decision_csrf_and_unknown_action_rejected() -> None:
+    data = MockData(role="owner", submitter=OTHER)
+    with client_for(data) as client:
+        client.get(f"{ROOT}/{EXPENSE}")
+        csrf = client.cookies["__Host-teamledger-csrf"]
+        assert client.post(f"{ROOT}/{EXPENSE}/decision", data={
+            "csrf": "forged", "action": "approve",
+        }).status_code == 403
+        assert client.post(f"{ROOT}/{EXPENSE}/decision", data={
+            "csrf": csrf, "action": "reimburse",
+        }).status_code == 400
+        assert not data.mutations()
+
+
+def test_reimbursement_sends_only_team_and_expense_identity() -> None:
+    data = MockData(role="owner", submitter=OTHER, status="approved")
+    with client_for(data) as client:
+        page = client.get(f"{ROOT}/{EXPENSE}")
+        assert "Mark reimbursed" in page.text
+        response = client.post(f"{ROOT}/{EXPENSE}/reimburse", data={
+            "csrf": client.cookies["__Host-teamledger-csrf"],
+        })
+        assert response.status_code == 303
+    assert data.mutations()[0].url.path.endswith("reimburse_expense")
+    assert json.loads(data.mutations()[0].content) == {
+        "p_team_id": str(TEAM), "p_expense_id": str(EXPENSE),
+    }
+
+
+@pytest.mark.parametrize("role,status,expected", [
+    ("member", "approved", 403), ("viewer", "approved", 403),
+    ("owner", "pending", 409), ("owner", "rejected", 409),
+    ("approver", "reimbursed", 409),
+])
+def test_reimbursement_requires_approver_and_approved_state(
+    role: str, status: str, expected: int,
+) -> None:
+    data = MockData(role=role, status=status)
+    with client_for(data) as client:
+        page = client.get(f"{ROOT}/{EXPENSE}")
+        assert "Mark reimbursed" not in page.text
+        response = client.post(f"{ROOT}/{EXPENSE}/reimburse", data={
+            "csrf": client.cookies["__Host-teamledger-csrf"],
+        })
+        assert response.status_code == expected
+        assert not data.mutations()
+
+
+def test_owner_adjusts_budget_with_signed_delta() -> None:
+    data = MockData(role="owner")
+    url = f"/teams/{TEAM}/budget"
+    with client_for(data) as client:
+        page = client.get(url)
+        assert "500 USD minor units" in page.text
+        assert "Adjust budget" in page.text
+        response = client.post(url, data={
+            "csrf": client.cookies["__Host-teamledger-csrf"], "delta_minor": "-100",
+        })
+        assert response.status_code == 303
+    assert json.loads(data.mutations()[0].content) == {
+        "p_team_id": str(TEAM), "p_delta_minor": -100,
+    }
+
+
+@pytest.mark.parametrize("role", ["approver", "member", "viewer"])
+def test_non_owner_can_read_but_not_adjust_budget(role: str) -> None:
+    data = MockData(role=role)
+    url = f"/teams/{TEAM}/budget"
+    with client_for(data) as client:
+        page = client.get(url)
+        assert "500 USD minor units" in page.text and "Adjust budget" not in page.text
+        response = client.post(url, data={
+            "csrf": client.cookies["__Host-teamledger-csrf"], "delta_minor": "100",
+        })
+        assert response.status_code == 403
+        assert not data.mutations()
+        assert client.get(f"/teams/{OTHER_TEAM}/budget").status_code == 404
+
+
+@pytest.mark.parametrize("value", ["0", "1.5", "-9223372036854775809", "9223372036854775808", "x"])
+def test_bad_budget_delta(value: str) -> None:
+    with pytest.raises(ExpenseError):
+        parse_delta(value)
+
+
+def test_insufficient_budget_is_a_safe_error() -> None:
+    data = MockData(role="approver", submitter=OTHER)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/decide_expense"):
+            return httpx.Response(422, json={"message": "private database error"})
+        return data(request)
+
+    with client_for(handler) as client:
+        client.get(f"{ROOT}/{EXPENSE}")
+        response = client.post(f"{ROOT}/{EXPENSE}/decision", data={
+            "csrf": client.cookies["__Host-teamledger-csrf"], "action": "approve",
+        })
+        assert response.status_code == 422
+        assert "team budget cannot cover" in response.text
+        assert "private database error" not in response.text

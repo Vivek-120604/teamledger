@@ -60,3 +60,5 @@ jobs:
           done
       - name: Verify authentication and expense workflows against local Supabase
         run: uv run --locked pytest tests/integration_auth.py
+      - name: Verify overlapping PostgreSQL transactions
+        run: uv run --locked pytest tests/integration_concurrency.py

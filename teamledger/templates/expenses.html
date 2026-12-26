@@ -4,7 +4,8 @@
 <p><a href="/teams">My teams</a> / {{ membership.teams.name }}</p>
 <div class="toolbar">
   <div><h1>Expenses</h1><p class="muted">{{ membership.role | capitalize }} · {{ membership.teams.currency }}</p></div>
-  {% if can_write %}<a class="button" href="/teams/{{ membership.team_id }}/expenses/new">Submit expense</a>{% endif %}
+  <div><a href="/teams/{{ membership.team_id }}/budget">Team budget</a>
+  {% if can_write %}<a class="button" href="/teams/{{ membership.team_id }}/expenses/new">Submit expense</a>{% endif %}</div>
 </div>
 <form class="toolbar" method="get">
   <label for="search">Search descriptions</label>

@@ -7,8 +7,8 @@ Jinja2 and PostgreSQL (via Supabase).
 
 Teamledger supports password sign-in, team selection, expense listing and
 description search, expense submission, editing your own pending expenses and
-equal or custom member splits. Approvals, rejections, reimbursements, budget
-management, audit history and CSV export are planned.
+equal or custom member splits, approvals and rejections, reimbursement recording,
+and owner-managed team budgets. Audit history and CSV export views are planned.
 
 The database uses tenant-scoped RLS and append-only audit triggers. Direct
 client table writes are disabled. Submission and editing go through
@@ -18,6 +18,15 @@ Equal splits distribute indivisible remainder units in stable member UUID
 order. Amounts are entered and stored as integer minor currency units; a
 submission supports up to 100 participants. The form currently identifies
 other members by their account UUIDs.
+
+Only an owner or approver can approve or reject another person's pending
+expense. Approval reserves its exact amount with an atomic conditional budget
+update. Rejection does not debit funds. Reimbursement requires an approved
+expense, locks the expense row, and records exactly one reimbursement without
+another debit; it does not initiate an external payment. Only owners can adjust
+available funds, using a signed minor-unit delta. Budget adjustments and
+approvals share the same database row lock and cannot result in a negative
+balance.
 
 ## Business rules
 
@@ -86,6 +95,7 @@ integration check explicitly:
 
 ```sh
 uv run --locked pytest tests/integration_auth.py
+uv run --locked pytest tests/integration_concurrency.py
 ```
 
 The integration checks create synthetic logins using only the disposable
@@ -96,6 +106,10 @@ signed-in user's access token.
 The SQL checks in `supabase/checks/` run in rollback-only transactions, using
 the local database connection from `supabase status`. Run each with
 `psql -X -v ON_ERROR_STOP=1 -f path/to/check.sql` and the local connection.
-Concurrency and browser tests will be added alongside their respective features.
+Concurrency tests hold one transaction open, observe a second transaction
+waiting on its PostgreSQL lock, then commit the first and verify the final
+balance, states, reimbursements and audit entries. They use a disposable
+local database with synthetic fixtures; reset it between integration runs.
+A browser flow will be added with the remaining features.
 Store local credentials in ignored environment files;
 never expose service-role credentials to browsers or commit secrets.

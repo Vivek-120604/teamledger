@@ -164,3 +164,74 @@ def test_real_expense_submission_search_edit_and_cross_team_denial() -> None:
                 "csrf": browser.cookies["__Host-teamledger-csrf"],
             })
             assert logout.status_code == 303
+
+
+def test_real_approval_budget_adjustment_and_reimbursement() -> None:
+    origin, public, admin_headers = local_api()
+    team = "10000000-0000-4000-8000-000000000001"
+    expense = "20000000-0000-4000-8000-000000000001"
+    root = f"/teams/{team}/expenses/{expense}"
+    budget_url = f"/teams/{team}/budget"
+    email = f"owner-{uuid4().hex}@example.com"
+    password = secrets.token_urlsafe(32) + "Aa1!"
+    with httpx.Client(base_url=origin, timeout=15, trust_env=False) as api:
+        created = api.post("/auth/v1/admin/users", headers=admin_headers, json={
+            "email": email, "password": password, "email_confirm": True,
+        })
+        assert created.status_code in {200, 201}
+        user_id = created.json()["id"]
+        membership = api.post("/rest/v1/team_memberships", headers=admin_headers, json={
+            "team_id": team, "user_id": user_id, "role": "owner",
+        })
+        assert membership.status_code in {200, 201, 204}
+        with TestClient(
+            create_app(AuthSettings(origin, SecretStr(public))),
+            base_url="https://teamledger.example.invalid", follow_redirects=False,
+        ) as browser:
+            browser.get("/")
+            login = browser.post("/signin", data={
+                "csrf": browser.cookies["__Host-teamledger-csrf"],
+                "email": email, "password": password,
+            })
+            assert login.status_code == 303
+            token = browser.cookies["__Host-teamledger-session"]
+            headers = {"apikey": public, "Authorization": f"Bearer {token}"}
+
+            def current_budget() -> int:
+                result = api.get("/rest/v1/team_budgets", headers=headers, params={
+                    "team_id": f"eq.{team}", "select": "available_minor",
+                })
+                assert result.status_code == 200
+                balance: int = result.json()[0]["available_minor"]
+                return balance
+
+            original = current_budget()
+            assert browser.get(budget_url).status_code == 200
+            adjusted = browser.post(budget_url, data={
+                "csrf": browser.cookies["__Host-teamledger-csrf"], "delta_minor": "200",
+            })
+            assert adjusted.status_code == 303
+            assert current_budget() == original + 200
+            assert "Approve expense" in browser.get(root).text
+            decision = browser.post(f"{root}/decision", data={
+                "csrf": browser.cookies["__Host-teamledger-csrf"], "action": "approve",
+            })
+            assert decision.status_code == 303
+            # The seed fixture's amount is 1500 minor units.
+            assert current_budget() == original + 200 - 1500
+            assert "Mark reimbursed" in browser.get(root).text
+            reimbursement = browser.post(f"{root}/reimburse", data={
+                "csrf": browser.cookies["__Host-teamledger-csrf"],
+            })
+            assert reimbursement.status_code == 303
+            assert "Reimbursed" in browser.get(root).text
+            assert current_budget() == original + 200 - 1500
+            duplicate = api.post("/rest/v1/rpc/reimburse_expense", headers=headers, json={
+                "p_team_id": team, "p_expense_id": expense,
+            })
+            assert duplicate.status_code == 409
+            records = api.get("/rest/v1/reimbursements", headers=headers, params={
+                "expense_id": f"eq.{expense}", "select": "amount_minor,reimbursed_by",
+            })
+            assert records.status_code == 200
+            assert records.json() == [{"amount_minor": 1500, "reimbursed_by": user_id}]

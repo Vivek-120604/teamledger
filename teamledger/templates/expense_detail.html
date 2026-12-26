@@ -11,6 +11,23 @@
   <p><strong>Amount:</strong> {{ expense.amount_minor }} {{ membership.teams.currency }} minor units</p>
   <p><strong>Date:</strong> {{ expense.expense_date }}</p>
   <p><strong>Submitted by:</strong> {{ expense.submitted_by }}</p>
+  {% if expense.decided_by %}<p><strong>Decided by:</strong> {{ expense.decided_by }}</p>{% endif %}
+  {% if expense.decided_at %}<p><strong>Decision date:</strong> {{ expense.decided_at }}</p>{% endif %}
+  {% if can_decide %}
+  <form class="toolbar" method="post" action="/teams/{{ membership.team_id }}/expenses/{{ expense.id }}/decision">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button name="action" value="approve" type="submit">Approve expense</button>
+    <button class="secondary" name="action" value="reject" type="submit">Reject expense</button>
+  </form>
+  <p class="muted">Approval deducts this amount from the team budget.</p>
+  {% endif %}
+  {% if can_reimburse %}
+  <form method="post" action="/teams/{{ membership.team_id }}/expenses/{{ expense.id }}/reimburse">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit">Mark reimbursed</button>
+  </form>
+  <p class="muted">This records reimbursement. It does not transfer money or debit the budget again.</p>
+  {% endif %}
 </section>
 <h2>Allocations</h2>
 <div class="scroll">

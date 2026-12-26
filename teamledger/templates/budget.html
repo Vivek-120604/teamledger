@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Team budget — Teamledger{% endblock %}
+{% block content %}
+<p><a href="/teams/{{ membership.team_id }}/expenses">Expenses</a> / {{ membership.teams.name }}</p>
+<h1>Team budget</h1>
+<section class="card">
+  <p class="muted">Available balance</p>
+  <h2>{{ budget.available_minor }} {{ membership.teams.currency }} minor units</h2>
+  <p>Approval deducts funds once. Reimbursement does not deduct them again.</p>
+</section>
+{% if membership.role == "owner" %}
+<form method="post" class="panel">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <h2>Adjust available funds</h2>
+  <label for="delta">Adjustment ({{ membership.teams.currency }} minor units)</label>
+  <input id="delta" name="delta_minor" inputmode="text" pattern="[+-]?[0-9]+" maxlength="20" required>
+  <p class="muted">Enter a positive amount to add funds or a negative amount to reduce them.</p>
+  <button type="submit">Adjust budget</button>
+</form>
+{% endif %}
+{% endblock %}

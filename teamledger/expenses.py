@@ -1,7 +1,7 @@
 """Typed expense models, deterministic splits and user-scoped Data API access."""
 
 import re
-from datetime import date
+from datetime import date, datetime
 from typing import Literal, TypeVar
 from uuid import UUID
 
@@ -13,6 +13,8 @@ from teamledger.auth import AuthRejected, AuthSettings, valid_token
 Role = Literal["owner", "approver", "member", "viewer"]
 ExpenseStatus = Literal["pending", "approved", "rejected", "reimbursed"]
 WRITERS = {"owner", "approver", "member"}
+APPROVERS = {"owner", "approver"}
+Decision = Literal["approve", "reject"]
 MAX_AMOUNT = 2**63 - 1
 MAX_SPLITS = 100
 PAGE_SIZE = 50
@@ -45,6 +47,13 @@ class Expense(BaseModel):
     description: str
     expense_date: date
     status: ExpenseStatus
+    decided_by: UUID | None = None
+    decided_at: datetime | None = None
+
+
+class Budget(BaseModel):
+    team_id: UUID
+    available_minor: int = Field(ge=0, le=MAX_AMOUNT)
 
 
 class Split(BaseModel):
@@ -73,6 +82,15 @@ def parse_minor(value: str) -> int:
     if not re.fullmatch(r"[0-9]{1,19}", value) or not 0 < int(value) <= MAX_AMOUNT:
         raise ExpenseError(400, "Enter a positive whole number of minor currency units.")
     return int(value)
+
+
+def parse_delta(value: str) -> int:
+    if not re.fullmatch(r"[+-]?[0-9]{1,19}", value):
+        raise ExpenseError(400, "Enter a signed whole number of minor currency units.")
+    delta = int(value)
+    if not -(MAX_AMOUNT + 1) <= delta <= MAX_AMOUNT or delta == 0:
+        raise ExpenseError(400, "Enter a nonzero adjustment within the supported range.")
+    return delta
 
 
 def make_splits(
@@ -128,6 +146,20 @@ def can_edit(membership: Membership, actor: UUID, expense: Expense) -> bool:
     )
 
 
+def can_decide(membership: Membership, actor: UUID, expense: Expense) -> bool:
+    return (
+        membership.role in APPROVERS and expense.team_id == membership.team_id
+        and expense.submitted_by != actor and expense.status == "pending"
+    )
+
+
+def can_reimburse(membership: Membership, expense: Expense) -> bool:
+    return (
+        membership.role in APPROVERS and expense.team_id == membership.team_id
+        and expense.status == "approved"
+    )
+
+
 def literal_search(query: str) -> str:
     """Escape PostgreSQL regex metacharacters; PostgREST receives a literal substring."""
     return "imatch." + re.sub(r"([\\.\^\$\*\+\?\(\)\[\]\{\}\|])", r"\\\1", query)
@@ -164,7 +196,13 @@ class ExpenseStore:
         if response.status_code in {403, 404}:
             raise ExpenseError(404, "Team or expense not found.")
         if response.status_code == 409:
-            raise ExpenseError(409, "This expense can no longer be edited.")
+            message = (
+                "This expense can no longer be edited." if path == "rpc/edit_pending_expense"
+                else "Expense state has changed or the requested action is no longer available."
+            )
+            raise ExpenseError(409, message)
+        if response.status_code == 422 and path in {"rpc/decide_expense", "rpc/adjust_team_budget"}:
+            raise ExpenseError(422, "The team budget cannot cover this change.")
         if response.status_code == 400 and method == "POST":
             raise ExpenseError(400, "The expense or split allocations are invalid.")
         if not response.is_success:
@@ -223,7 +261,7 @@ class ExpenseStore:
         rows = self._request("GET", "expenses", token, TypeAdapter(list[ExpenseDetail]), params={
             "select": (
                 "id,team_id,submitted_by,amount_minor,description,expense_date,status,"
-                "expense_splits(user_id,amount_minor)"
+                "decided_by,decided_at,expense_splits(user_id,amount_minor)"
             ),
             "team_id": f"eq.{team}", "id": f"eq.{expense_id}", "limit": "2",
         })
@@ -248,3 +286,36 @@ class ExpenseStore:
         if expense_id is not None and result != expense_id:
             raise ExpenseError(503, "Invalid expense response.")
         return result
+
+    def budget(self, token: str, team: UUID) -> Budget:
+        rows = self._request("GET", "team_budgets", token, TypeAdapter(list[Budget]), params={
+            "select": "team_id,available_minor", "team_id": f"eq.{team}", "limit": "2",
+        })
+        if len(rows) != 1 or rows[0].team_id != team:
+            raise ExpenseError(404, "Team budget not found.")
+        return rows[0]
+
+    def decide(self, token: str, team: UUID, expense_id: UUID, decision: Decision) -> None:
+        self._transition(token, team, expense_id, "rpc/decide_expense", {"p_decision": decision})
+
+    def reimburse(self, token: str, team: UUID, expense_id: UUID) -> None:
+        self._transition(token, team, expense_id, "rpc/reimburse_expense", {})
+
+    def _transition(
+        self, token: str, team: UUID, expense_id: UUID, path: str, extra: dict[str, object]
+    ) -> None:
+        payload: dict[str, object] = {
+            "p_team_id": str(team), "p_expense_id": str(expense_id), **extra,
+        }
+        result = self._request("POST", path, token, TypeAdapter(UUID), data=payload)
+        if result != expense_id:
+            raise ExpenseError(503, "Invalid expense response.")
+
+    def adjust_budget(self, token: str, team: UUID, delta: int) -> int:
+        balance = self._request(
+            "POST", "rpc/adjust_team_budget", token, TypeAdapter(int),
+            data={"p_team_id": str(team), "p_delta_minor": delta},
+        )
+        if not 0 <= balance <= MAX_AMOUNT:
+            raise ExpenseError(503, "Invalid budget response.")
+        return balance
