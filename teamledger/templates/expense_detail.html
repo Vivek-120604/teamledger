@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Expense — Teamledger{% endblock %}
+{% block content %}
+<p><a href="/teams/{{ membership.team_id }}/expenses">Expenses</a> / {{ membership.teams.name }}</p>
+<div class="toolbar">
+  <h1>{{ expense.description }}</h1>
+  {% if can_edit %}<a class="button" href="/teams/{{ membership.team_id }}/expenses/{{ expense.id }}/edit">Edit expense</a>{% endif %}
+</div>
+<section class="card">
+  <p><span class="status {{ expense.status }}">{{ expense.status | capitalize }}</span></p>
+  <p><strong>Amount:</strong> {{ expense.amount_minor }} {{ membership.teams.currency }} minor units</p>
+  <p><strong>Date:</strong> {{ expense.expense_date }}</p>
+  <p><strong>Submitted by:</strong> {{ expense.submitted_by }}</p>
+</section>
+<h2>Allocations</h2>
+<div class="scroll">
+<table><thead><tr><th>Member</th><th class="number">Minor units</th></tr></thead><tbody>
+{% for split in splits %}
+<tr><td>{{ split.user_id }}</td><td class="number">{{ split.amount_minor }}</td></tr>
+{% endfor %}
+</tbody></table>
+</div>
+{% endblock %}

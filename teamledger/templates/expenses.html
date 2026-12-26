@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}{{ membership.teams.name }} expenses — Teamledger{% endblock %}
+{% block content %}
+<p><a href="/teams">My teams</a> / {{ membership.teams.name }}</p>
+<div class="toolbar">
+  <div><h1>Expenses</h1><p class="muted">{{ membership.role | capitalize }} · {{ membership.teams.currency }}</p></div>
+  {% if can_write %}<a class="button" href="/teams/{{ membership.team_id }}/expenses/new">Submit expense</a>{% endif %}
+</div>
+<form class="toolbar" method="get">
+  <label for="search">Search descriptions</label>
+  <input id="search" type="search" name="q" value="{{ query }}" maxlength="100">
+  <button type="submit">Search</button>
+  {% if query %}<a href="/teams/{{ membership.team_id }}/expenses">Clear</a>{% endif %}
+</form>
+{% if expenses %}
+<div class="scroll">
+<table>
+  <thead><tr><th>Description</th><th>Date</th><th>Status</th><th class="number">{{ membership.teams.currency }} minor units</th></tr></thead>
+  <tbody>
+  {% for expense in expenses %}
+  <tr>
+    <td><a href="/teams/{{ membership.team_id }}/expenses/{{ expense.id }}">{{ expense.description }}</a></td>
+    <td>{{ expense.expense_date }}</td>
+    <td><span class="status {{ expense.status }}">{{ expense.status | capitalize }}</span></td>
+    <td class="number">{{ expense.amount_minor }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p>No expenses found.</p>{% endif %}
+<div class="pagination">
+  {% if page_number > 1 %}<a href="?page={{ page_number - 1 }}&amp;q={{ query | urlencode }}">Previous</a>{% endif %}
+  <span>Page {{ page_number }}</span>
+  {% if has_next %}<a href="?page={{ page_number + 1 }}&amp;q={{ query | urlencode }}">Next</a>{% endif %}
+</div>
+{% endblock %}

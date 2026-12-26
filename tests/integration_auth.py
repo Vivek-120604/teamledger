@@ -1,8 +1,8 @@
 """Explicit integration test against a disposable local Supabase stack.
 
 Run via pytest tests/integration_auth.py after supabase start. Never point
-this test at a hosted project; the admin key is used only to create and
-remove one synthetic account on the disposable instance.
+this test at a hosted project; the admin key is used only for synthetic
+fixtures on the disposable instance. Expense audit history is kept until reset.
 """
 
 import json
@@ -19,7 +19,7 @@ from teamledger.auth import AuthSettings
 from teamledger.main import create_app
 
 
-def test_real_supabase_password_auth_and_tenant_isolation() -> None:
+def local_api() -> tuple[str, str, dict[str, str]]:
     status: dict[str, str] = json.loads(subprocess.run(
         ["supabase", "status", "-o", "json"],
         capture_output=True, text=True, check=True,
@@ -36,6 +36,11 @@ def test_real_supabase_password_auth_and_tenant_isolation() -> None:
     if not admin.startswith("sb_secret_"):
         admin_headers["Authorization"] = f"Bearer {admin}"
 
+    return origin, public, admin_headers
+
+
+def test_real_supabase_password_auth_and_tenant_isolation() -> None:
+    origin, public, admin_headers = local_api()
     email = f"auth-{uuid4().hex}@example.com"
     password = secrets.token_urlsafe(32) + "Aa1!"
     with httpx.Client(base_url=origin, timeout=15, trust_env=False) as api:
@@ -82,3 +87,80 @@ def test_real_supabase_password_auth_and_tenant_isolation() -> None:
         finally:
             removed = api.delete(f"/auth/v1/admin/users/{user_id}", headers=admin_headers)
             assert removed.status_code in {200, 204}
+
+
+def test_real_expense_submission_search_edit_and_cross_team_denial() -> None:
+    origin, public, admin_headers = local_api()
+    team = "10000000-0000-4000-8000-000000000001"
+    other_team = "10000000-0000-4000-8000-000000000002"
+    other_member = "00000000-0000-4000-8000-000000000001"
+    root = f"/teams/{team}/expenses"
+    email = f"expense-{uuid4().hex}@example.com"
+    password = secrets.token_urlsafe(32) + "Aa1!"
+    # This account and its append-only audit history stay only in the
+    # disposable local stack; a database reset removes the whole fixture.
+    with httpx.Client(base_url=origin, timeout=15, trust_env=False) as api:
+        created = api.post("/auth/v1/admin/users", headers=admin_headers, json={
+            "email": email, "password": password, "email_confirm": True,
+        })
+        assert created.status_code in {200, 201}
+        user_id = created.json()["id"]
+        membership = api.post("/rest/v1/team_memberships", headers=admin_headers, json={
+            "team_id": team, "user_id": user_id, "role": "member",
+        })
+        assert membership.status_code in {200, 201, 204}
+        settings = AuthSettings(origin, SecretStr(public))
+        with TestClient(
+            create_app(settings), base_url="https://teamledger.example.invalid",
+            follow_redirects=False,
+        ) as browser:
+            assert browser.get("/").status_code == 200
+            login = browser.post("/signin", data={
+                "csrf": browser.cookies["__Host-teamledger-csrf"],
+                "email": email, "password": password,
+            })
+            assert login.status_code == 303
+            teams = browser.get("/teams")
+            assert teams.status_code == 200
+            assert "Northwind Studio" in teams.text and "Cedar Workshop" not in teams.text
+            assert browser.get(f"/teams/{other_team}/expenses").status_code == 404
+            assert browser.get(f"{root}/new").status_code == 200
+            form = {
+                "csrf": browser.cookies["__Host-teamledger-csrf"],
+                "description": "New supplies (A+B)*", "amount_minor": "101",
+                "expense_date": "2026-01-15", "split_mode": "equal",
+                f"include_{user_id}": "1", f"include_{other_member}": "1",
+            }
+            submitted = browser.post(f"{root}/new", data=form)
+            assert submitted.status_code == 303
+            detail_url = submitted.headers["location"]
+            expense_id = detail_url.rsplit("/", 1)[1]
+            assert browser.get(detail_url).status_code == 200
+            search = browser.get(root, params={"q": "(A+B)*"})
+            assert search.status_code == 200
+            assert detail_url in search.text
+            assert browser.get(root, params={"q": "not-a-real-description"}).status_code == 200
+            assert detail_url not in browser.get(root, params={"q": "nomatch"}).text
+            token = browser.cookies["__Host-teamledger-session"]
+            headers = {"apikey": public, "Authorization": f"Bearer {token}"}
+            splits = api.get("/rest/v1/expense_splits", headers=headers, params={
+                "expense_id": f"eq.{expense_id}", "select": "amount_minor",
+            })
+            assert splits.status_code == 200
+            assert sorted(row["amount_minor"] for row in splits.json()) == [50, 51]
+            assert browser.get(f"{detail_url}/edit").status_code == 200
+            form.update({
+                "description": "Updated supplies", "split_mode": "custom",
+                f"split_{user_id}": "77", f"split_{other_member}": "24",
+            })
+            assert browser.post(f"{detail_url}/edit", data=form).status_code == 303
+            assert "Updated supplies" in browser.get(detail_url).text
+            # No direct table write permissions were opened.
+            direct = api.patch("/rest/v1/expenses", params={"id": f"eq.{expense_id}"},
+                               headers=headers, json={"description": "bypass"})
+            assert direct.status_code == 403
+            assert browser.get(f"/teams/{other_team}/expenses/{expense_id}").status_code == 404
+            logout = browser.post("/signout", data={
+                "csrf": browser.cookies["__Host-teamledger-csrf"],
+            })
+            assert logout.status_code == 303

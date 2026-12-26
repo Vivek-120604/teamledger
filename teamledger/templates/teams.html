@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}My teams — Teamledger{% endblock %}
+{% block content %}
+<h1>My teams</h1>
+<p class="muted">Signed in as {{ user.email }}</p>
+{% if memberships %}
+<div class="grid">
+  {% for membership in memberships %}
+  <section class="card">
+    <h2>{{ membership.teams.name }}</h2>
+    <p>{{ membership.role | capitalize }} · {{ membership.teams.currency }}</p>
+    <a class="button" href="/teams/{{ membership.team_id }}/expenses">View expenses</a>
+  </section>
+  {% endfor %}
+</div>
+{% else %}
+<p>You are not a member of any team yet.</p>
+{% endif %}
+{% endblock %}

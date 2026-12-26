@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
@@ -18,6 +19,8 @@ from teamledger.auth import (
     AuthUnavailable,
     SupabaseAuth,
 )
+from teamledger.expense_routes import expense_router
+from teamledger.expenses import ExpenseError, ExpenseStore
 from teamledger.session import SessionCookies, read_form
 
 
@@ -26,14 +29,35 @@ class HealthResponse(BaseModel):
 
 
 def create_app(
-    settings: AuthSettings | None = None, *, auth_transport: httpx.BaseTransport | None = None
+    settings: AuthSettings | None = None, *, auth_transport: httpx.BaseTransport | None = None,
+    data_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Build the application without external service connections at import time."""
     app = FastAPI(title="Teamledger", version="0.1.0")
     templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+    app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
     settings = settings or AuthSettings.from_environment()
     auth = SupabaseAuth(settings, auth_transport) if settings else None
     cookies = SessionCookies(secure=settings.secure_cookies if settings else True)
+    store = ExpenseStore(settings, data_transport) if settings else None
+    app.include_router(expense_router(auth, store, cookies, templates))
+
+    @app.exception_handler(AuthRejected)
+    def expired_session(request: Request, exc: AuthRejected) -> Response:
+        response = RedirectResponse("/", status_code=303)
+        cookies.clear(response)
+        return response
+
+    @app.exception_handler(AuthUnavailable)
+    def auth_unavailable(request: Request, exc: AuthUnavailable) -> Response:
+        return HTMLResponse("Authentication unavailable. Try again later.", status_code=503)
+
+    @app.exception_handler(ExpenseError)
+    def expense_error(request: Request, exc: ExpenseError) -> Response:
+        return templates.TemplateResponse(
+            request=request, name="expense_error.html", status_code=exc.status,
+            context={"message": exc.message},
+        )
 
     @app.middleware("http")
     async def security_headers(

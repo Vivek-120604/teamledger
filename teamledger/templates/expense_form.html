@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}{% if expense %}Edit expense{% else %}Submit expense{% endif %} — Teamledger{% endblock %}
+{% block content %}
+<p><a href="/teams/{{ membership.team_id }}/expenses">Expenses</a> / {{ membership.teams.name }}</p>
+<h1>{% if expense %}Edit expense{% else %}Submit expense{% endif %}</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" class="panel">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <p><label for="description">Description</label>
+    <textarea id="description" name="description" maxlength="500" required>{{ values.get('description', '') }}</textarea></p>
+  <p><label for="amount">Amount ({{ membership.teams.currency }} minor units)</label>
+    <input id="amount" name="amount_minor" inputmode="numeric" pattern="[0-9]+" maxlength="19" required value="{{ values.get('amount_minor', '') }}"></p>
+  <p><label for="date">Expense date</label>
+    <input id="date" type="date" name="expense_date" required value="{{ values.get('expense_date', '') }}"></p>
+  <fieldset>
+    <legend>Split among team members</legend>
+    <label for="mode">Split method</label>
+    <select id="mode" name="split_mode">
+      <option value="equal"{% if values.get('split_mode') == 'equal' %} selected{% endif %}>Equal</option>
+      <option value="custom"{% if values.get('split_mode') == 'custom' %} selected{% endif %}>Custom amounts</option>
+    </select>
+    <p class="muted">Select participants. For equal splits, custom amounts are ignored. For custom splits, enter each selected member's allocation in minor units.</p>
+    {% for member in members %}
+    {% set member_id = member.user_id | string %}
+    <div class="member-row">
+      <label><input type="checkbox" name="include_{{ member_id }}" value="1"{% if values.get('include_' ~ member_id) == '1' %} checked{% endif %}>
+        {% if member.user_id == user.id %}You{% else %}{{ member_id }}{% endif %} ({{ member.role }})
+      </label>
+      <input aria-label="Custom allocation for {{ member_id }}" name="split_{{ member_id }}" inputmode="numeric" pattern="[0-9]*" maxlength="19" placeholder="Custom amount" value="{{ values.get('split_' ~ member_id, '') }}">
+    </div>
+    {% endfor %}
+  </fieldset>
+  <p><button type="submit">{% if expense %}Save changes{% else %}Submit expense{% endif %}</button></p>
+</form>
+{% endblock %}

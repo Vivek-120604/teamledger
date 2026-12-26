@@ -5,13 +5,19 @@ Jinja2 and PostgreSQL (via Supabase).
 
 ## Product
 
-The planned application supports sign-in, team expense search and submission,
-member splits, approvals and rejections, reimbursements, team budgets, audit
-history and CSV export. The current application provides password sign-in, sign-out, an authenticated
-workspace and a health endpoint. Expense workflows are not implemented yet.
-The database schema, read-only tenant policies and append-only audit triggers
-are available via migrations. Client writes remain disabled until the
-authorized expense workflows are implemented.
+Teamledger supports password sign-in, team selection, expense listing and
+description search, expense submission, editing your own pending expenses and
+equal or custom member splits. Approvals, rejections, reimbursements, budget
+management, audit history and CSV export are planned.
+
+The database uses tenant-scoped RLS and append-only audit triggers. Direct
+client table writes are disabled. Submission and editing go through
+transactional, role-checked Postgres functions; splits must be positive,
+unique, belong to the same team, and total the exact expense amount.
+Equal splits distribute indivisible remainder units in stable member UUID
+order. Amounts are entered and stored as integer minor currency units; a
+submission supports up to 100 participants. The form currently identifies
+other members by their account UUIDs.
 
 ## Business rules
 
@@ -82,9 +88,11 @@ integration check explicitly:
 uv run --locked pytest tests/integration_auth.py
 ```
 
-It creates and removes one synthetic login using the local stack's admin key;
-it refuses hosted API origins. Ordinary application requests use only the
-public key and the signed-in user's access token.
+The integration checks create synthetic logins using only the disposable
+local stack's admin key; they refuse hosted API origins. The expense test
+leaves its synthetic account and immutable audit records until the next
+local reset. Ordinary application requests use only the public key and the
+signed-in user's access token.
 The SQL checks in `supabase/checks/` run in rollback-only transactions, using
 the local database connection from `supabase status`. Run each with
 `psql -X -v ON_ERROR_STOP=1 -f path/to/check.sql` and the local connection.

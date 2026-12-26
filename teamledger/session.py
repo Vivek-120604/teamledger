@@ -55,23 +55,28 @@ class SessionCookies:
             raise HTTPException(status_code=403, detail="Invalid form token")
 
 
-async def read_form(request: Request, fields: set[str]) -> dict[str, str]:
+async def read_form(
+    request: Request, fields: set[str], optional: set[str] | None = None,
+    *, max_bytes: int = MAX_FORM_BYTES,
+) -> dict[str, str]:
     """Accept bounded, unambiguous URL-encoded HTML forms only."""
     media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if media_type != "application/x-www-form-urlencoded":
         raise HTTPException(status_code=415, detail="Unsupported form encoding")
+    allowed = fields | (optional or set())
     body = bytearray()
     async for chunk in request.stream():
-        if len(body) + len(chunk) > MAX_FORM_BYTES:
+        if len(body) + len(chunk) > max_bytes:
             raise HTTPException(status_code=413, detail="Form too large")
         body.extend(chunk)
     try:
         parsed = parse_qs(
             body.decode("utf-8"), keep_blank_values=True, strict_parsing=True,
-            max_num_fields=len(fields), errors="strict"
+            max_num_fields=len(allowed), errors="strict"
         )
     except (UnicodeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid form") from None
-    if parsed.keys() != fields or any(len(values) != 1 for values in parsed.values()):
+    if (not fields <= parsed.keys() <= allowed
+            or any(len(values) != 1 for values in parsed.values())):
         raise HTTPException(status_code=400, detail="Invalid form")
     return {name: values[0] for name, values in parsed.items()}
