@@ -13,6 +13,7 @@ declare
     declined uuid;
     too_large uuid;
     own_expense uuid;
+    exact_budget uuid;
     reimbursement uuid;
     balance_before bigint;
     audit_before bigint;
@@ -166,6 +167,18 @@ begin
     end if;
     if (select count(*) from public.reimbursements where expense_id = accepted) <> 1 then
         raise exception 'Reimbursement count not exactly one';
+    end if;
+    perform set_config('request.jwt.claims',
+        '{"sub":"00000000-0000-4000-8000-000000000003","role":"authenticated"}', true);
+    exact_budget := public.submit_expense(team_a, balance_before - 500, 'Exact remaining funds',
+        current_date, jsonb_build_array(jsonb_build_object(
+            'user_id', member_a, 'amount_minor', balance_before - 500)));
+    perform set_config('request.jwt.claims',
+        '{"sub":"00000000-0000-4000-8000-000000000001","role":"authenticated"}', true);
+    perform public.decide_expense(team_a, exact_budget, 'approve');
+    if (select available_minor from public.team_budgets where team_id = team_a) <> 0
+        or (select status from public.expenses where id = exact_budget) <> 'approved' then
+        raise exception 'Approval for exact budget did not reach zero';
     end if;
     perform set_config('request.jwt.claims',
         '{"sub":"00000000-0000-4000-8000-000000000001","role":"authenticated","is_anonymous":true}', true);

@@ -222,3 +222,25 @@ def test_budget_reduction_racing_approval_shares_same_lock() -> None:
         "balance": 40, "first_state": "pending", "second_state": "pending",
         "budget_updates": 1, "expense_updates": 0, "reimbursements": 0, "reimbursement_audits": 0,
     }
+
+
+def test_approval_racing_pending_edit_freezes_original_amount() -> None:
+    fixture = race_team()
+    edit = (
+        f"select public.edit_pending_expense('{fixture.team}','{fixture.first}', 80, "
+        f"'Late edit', current_date, jsonb_build_array(jsonb_build_object("
+        f"'user_id','{MEMBER}','amount_minor',80)))"
+    )
+    conflict(
+        APPROVER, f"select public.decide_expense('{fixture.team}','{fixture.first}','approve')",
+        MEMBER, edit, "PT409",
+    )
+    assert snapshot(fixture) == {
+        "balance": 30, "first_state": "approved", "second_state": "pending",
+        "budget_updates": 1, "expense_updates": 1, "reimbursements": 0, "reimbursement_audits": 0,
+    }
+    assert sql(f"""
+        select e.amount_minor || ':' || sum(s.amount_minor)
+        from public.expenses e join public.expense_splits s on s.expense_id=e.id
+        where e.id='{fixture.first}' group by e.amount_minor;
+    """) == "70:70"
