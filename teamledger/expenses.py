@@ -52,6 +52,10 @@ class Split(BaseModel):
     amount_minor: int = Field(gt=0, le=MAX_AMOUNT)
 
 
+class ExpenseDetail(Expense):
+    expense_splits: list[Split]
+
+
 class ExpenseInput(BaseModel):
     amount_minor: int = Field(gt=0, le=MAX_AMOUNT)
     description: str = Field(min_length=1, max_length=500)
@@ -214,20 +218,18 @@ class ExpenseStore:
             raise ExpenseError(503, "Invalid expense response.")
         return rows
 
-    def expense(self, token: str, team: UUID, expense_id: UUID) -> Expense:
-        rows = self._request("GET", "expenses", token, TypeAdapter(list[Expense]), params={
-            "select": "id,team_id,submitted_by,amount_minor,description,expense_date,status",
+    def expense(self, token: str, team: UUID, expense_id: UUID) -> ExpenseDetail:
+        # Embedded allocations are read in the same Postgres snapshot as the parent.
+        rows = self._request("GET", "expenses", token, TypeAdapter(list[ExpenseDetail]), params={
+            "select": (
+                "id,team_id,submitted_by,amount_minor,description,expense_date,status,"
+                "expense_splits(user_id,amount_minor)"
+            ),
             "team_id": f"eq.{team}", "id": f"eq.{expense_id}", "limit": "2",
         })
         if len(rows) != 1 or rows[0].team_id != team or rows[0].id != expense_id:
             raise ExpenseError(404, "Team or expense not found.")
         return rows[0]
-
-    def splits(self, token: str, team: UUID, expense_id: UUID) -> list[Split]:
-        return self._request("GET", "expense_splits", token, TypeAdapter(list[Split]), params={
-            "select": "user_id,amount_minor", "team_id": f"eq.{team}",
-            "expense_id": f"eq.{expense_id}", "order": "user_id",
-        })
 
     def save(
         self, token: str, team: UUID, expense: ExpenseInput, expense_id: UUID | None = None

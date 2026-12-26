@@ -15,6 +15,7 @@ from teamledger.expenses import (
     PAGE_SIZE,
     WRITERS,
     Expense,
+    ExpenseDetail,
     ExpenseError,
     ExpenseStore,
     Member,
@@ -65,7 +66,7 @@ def expense_router(
         if ctx.membership.role not in WRITERS:
             raise ExpenseError(403, "Viewers cannot submit or edit expenses.")
 
-    def editable_expense(ctx: TeamContext, expense_id: UUID) -> Expense:
+    def editable_expense(ctx: TeamContext, expense_id: UUID) -> ExpenseDetail:
         expense = ctx.store.expense(ctx.token, ctx.membership.team_id, expense_id)
         if expense.submitted_by != ctx.user.id:
             raise ExpenseError(403, "Only the submitter can edit a pending expense.")
@@ -162,9 +163,8 @@ def expense_router(
     def detail(request: Request, team_id: UUID, expense_id: UUID) -> Response:
         ctx = team_context(request, team_id)
         expense = ctx.store.expense(ctx.token, team_id, expense_id)
-        splits = ctx.store.splits(ctx.token, team_id, expense_id)
         return page(request, "expense_detail.html", {
-            "membership": ctx.membership, "expense": expense, "splits": splits,
+            "membership": ctx.membership, "expense": expense, "splits": expense.expense_splits,
             "can_edit": can_edit(ctx.membership, ctx.user.id, expense),
         })
 
@@ -175,7 +175,7 @@ def expense_router(
         expense = editable_expense(ctx, expense_id)
         return form_page(
             request, ctx, ctx.store.members(ctx.token, team_id), expense,
-            ctx.store.splits(ctx.token, team_id, expense_id),
+            expense.expense_splits,
         )
 
     @router.post("/teams/{team_id}/expenses/{expense_id}/edit")

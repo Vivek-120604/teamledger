@@ -95,11 +95,8 @@ class MockData:
                 "id": str(EXPENSE), "team_id": str(TEAM), "submitted_by": str(self.submitter),
                 "amount_minor": 101, "description": "<script>Lunch</script>",
                 "expense_date": "2026-01-15", "status": self.status,
+                "expense_splits": [{"user_id": str(ACTOR), "amount_minor": 101}],
             }])
-        if request.url.path == "/rest/v1/expense_splits":
-            assert params["team_id"] == f"eq.{TEAM}"
-            assert params["expense_id"] == f"eq.{EXPENSE}"
-            return httpx.Response(200, json=[{"user_id": str(ACTOR), "amount_minor": 101}])
         if request.url.path in {"/rest/v1/rpc/submit_expense", "/rest/v1/rpc/edit_pending_expense"}:
             assert request.method == "POST"
             return httpx.Response(200, json=str(EXPENSE))
@@ -143,7 +140,10 @@ def test_team_list_search_and_detail_are_scoped_and_escaped() -> None:
         request = data.calls[-1]
         assert request.url.params["description"] == literal_search("a.*(b)")
         assert request.url.params["offset"] == "50"
-        assert client.get(f"{ROOT}/{EXPENSE}").status_code == 200
+        detail = client.get(f"{ROOT}/{EXPENSE}")
+        assert detail.status_code == 200
+        assert "expense_splits(user_id,amount_minor)" in data.calls[-1].url.params["select"]
+        assert not any(call.url.path.endswith("/expense_splits") for call in data.calls)
         assert client.get(f"/teams/{OTHER_TEAM}/expenses").status_code == 404
         # Membership denial happens before attempting to fetch any expense rows.
         assert data.calls[-1].url.path.endswith("/team_memberships")
