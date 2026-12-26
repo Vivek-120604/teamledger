@@ -8,7 +8,7 @@ Jinja2 and PostgreSQL (via Supabase).
 Teamledger supports password sign-in, team selection, expense listing and
 description search, expense submission, editing your own pending expenses and
 equal or custom member splits, approvals and rejections, reimbursement recording,
-and owner-managed team budgets. Audit history and CSV export views are planned.
+owner-managed team budgets, read-only audit history and team expense CSV export.
 
 The database uses tenant-scoped RLS and append-only audit triggers. Direct
 client table writes are disabled. Submission and editing go through
@@ -27,6 +27,18 @@ another debit; it does not initiate an external payment. Only owners can adjust
 available funds, using a signed minor-unit delta. Budget adjustments and
 approvals share the same database row lock and cannot result in a negative
 balance.
+
+All four team roles can read audit history and download expenses. The audit
+log shows database-record changes with timestamps, actor UUIDs and record
+keys, newest first. It does not infer a missing historical actor or show
+before-and-after values. CSV downloads include all expenses matching the
+current description search (not just the visible page), with exact integer
+minor units and a currency column. To keep downloads bounded and consistent,
+exports of more than 1,000 rows, or incomplete API responses, are rejected
+rather than silently truncated. Narrow the search if necessary. Formula-like
+descriptions receive a leading apostrophe in the CSV without changing stored
+data. Import descriptions as text in spreadsheets; CSV escaping is not a
+guarantee against formula execution if a spreadsheet is saved and reopened.
 
 ## Business rules
 

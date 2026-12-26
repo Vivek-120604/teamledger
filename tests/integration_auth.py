@@ -5,9 +5,11 @@ this test at a hosted project; the admin key is used only for synthetic
 fixtures on the disposable instance. Expense audit history is kept until reset.
 """
 
+import csv
 import json
 import secrets
 import subprocess
+from io import StringIO
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -155,6 +157,17 @@ def test_real_expense_submission_search_edit_and_cross_team_denial() -> None:
             })
             assert browser.post(f"{detail_url}/edit", data=form).status_code == 303
             assert "Updated supplies" in browser.get(detail_url).text
+            audit = browser.get(f"/teams/{team}/audit")
+            assert audit.status_code == 200
+            assert expense_id in audit.text and user_id in audit.text
+            assert "Insert" in audit.text and "Update" in audit.text
+            exported = browser.get(f"{root}/export.csv", params={"q": "Updated supplies"})
+            assert exported.status_code == 200
+            rows = list(csv.DictReader(StringIO(exported.text)))
+            assert len(rows) == 1
+            assert rows[0]["expense_id"] == expense_id
+            assert rows[0]["description"] == "Updated supplies"
+            assert rows[0]["amount_minor"] == "101"
             # No direct table write permissions were opened.
             direct = api.patch("/rest/v1/expenses", params={"id": f"eq.{expense_id}"},
                                headers=headers, json={"description": "bypass"})
@@ -235,3 +248,63 @@ def test_real_approval_budget_adjustment_and_reimbursement() -> None:
             })
             assert records.status_code == 200
             assert records.json() == [{"amount_minor": 1500, "reimbursed_by": user_id}]
+
+
+def test_real_viewer_reports_and_direct_tenant_isolation() -> None:
+    origin, public, admin_headers = local_api()
+    team = "10000000-0000-4000-8000-000000000001"
+    other_team = "10000000-0000-4000-8000-000000000002"
+    root = f"/teams/{team}"
+    email = f"viewer-{uuid4().hex}@example.com"
+    password = secrets.token_urlsafe(32) + "Aa1!"
+    with httpx.Client(base_url=origin, timeout=15, trust_env=False) as api:
+        created = api.post("/auth/v1/admin/users", headers=admin_headers, json={
+            "email": email, "password": password, "email_confirm": True,
+        })
+        assert created.status_code in {200, 201}
+        user_id = created.json()["id"]
+        membership = api.post("/rest/v1/team_memberships", headers=admin_headers, json={
+            "team_id": team, "user_id": user_id, "role": "viewer",
+        })
+        assert membership.status_code in {200, 201, 204}
+        with TestClient(
+            create_app(AuthSettings(origin, SecretStr(public))),
+            base_url="https://teamledger.example.invalid", follow_redirects=False,
+        ) as browser:
+            browser.get("/")
+            login = browser.post("/signin", data={
+                "csrf": browser.cookies["__Host-teamledger-csrf"],
+                "email": email, "password": password,
+            })
+            assert login.status_code == 303
+            audit = browser.get(f"{root}/audit")
+            assert audit.status_code == 200
+            assert "Not recorded" in audit.text
+            assert other_team not in audit.text
+            report = browser.get(f"{root}/expenses/export.csv")
+            assert report.status_code == 200
+            rows = list(csv.DictReader(StringIO(report.text)))
+            assert "Team lunch" in {row["description"] for row in rows}
+            assert "Printing" not in {row["description"] for row in rows}
+            empty = browser.get(f"{root}/expenses/export.csv", params={"q": uuid4().hex})
+            assert empty.status_code == 200
+            assert list(csv.DictReader(StringIO(empty.text))) == []
+            assert browser.get(f"/teams/{other_team}/audit").status_code == 404
+            assert browser.get(f"/teams/{other_team}/expenses/export.csv").status_code == 404
+            headers = {
+                "apikey": public, "Authorization": (
+                    f'Bearer {browser.cookies["__Host-teamledger-session"]}'
+                ),
+            }
+            for table in ("audit_entries", "expenses"):
+                own = api.get(f"/rest/v1/{table}", headers=headers, params={"select": "team_id"})
+                assert own.status_code == 200
+                assert own.json()
+                assert {row["team_id"] for row in own.json()} == {team}
+                outside = api.get(f"/rest/v1/{table}", headers=headers, params={
+                    "team_id": f"eq.{other_team}", "select": "team_id",
+                })
+                assert outside.status_code == 200 and outside.json() == []
+            forbidden = api.delete("/rest/v1/audit_entries", headers=headers,
+                                   params={"team_id": f"eq.{team}"})
+            assert forbidden.status_code == 403

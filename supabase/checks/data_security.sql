@@ -28,6 +28,9 @@ select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-00000000
 do $$
 begin
     if (select count(*) from public.expenses) <> 2 then raise exception 'viewer read failed'; end if;
+    if not exists (select 1 from public.audit_entries) or exists (
+        select 1 from public.audit_entries where team_id <> '10000000-0000-4000-8000-000000000001'
+    ) then raise exception 'viewer audit read scope failed'; end if;
     begin
         insert into public.expenses(team_id,submitted_by,amount_minor,description,expense_date)
         values ('10000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000004',1,'test',current_date);
